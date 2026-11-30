@@ -6,3 +6,4 @@ collector/state.json
 collector/node_modules/
 node_modules/
 .openchamber/
+__pycache__/
