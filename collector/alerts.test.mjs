@@ -12,7 +12,7 @@ const config = { enabled: true, token: 'private-fixture', chatId: 'fixture', thr
 function harness(replies = []) {
   const calls = [], writes = [], logs = [];
   const context = vm.createContext({
-    ALERT_THRESHOLD_DEFAULT: 15, DASHBOARD_URL: 'https://fixture.invalid', TG_API: 'https://fixture.invalid', REQ_TIMEOUT_MS: 20,
+    ALERT_THRESHOLD_DEFAULT: 15, COLLECTOR_NAME: 'khpi5', DASHBOARD_URL: 'https://fixture.invalid', TG_API: 'https://fixture.invalid', REQ_TIMEOUT_MS: 20,
     PROVIDER_LABELS: { anthropic: 'Claude', openai: 'ChatGPT', zai: 'Z.ai', 'opencode-go': 'OpenCode Go', 'google-antigravity': 'Gemini · Antigravity', 'alibaba-coding-plan': 'Qwen', 'radeon-cloud': 'Radeon Cloud' },
     AbortController, setTimeout, clearTimeout, console: { log: value => logs.push(value) },
     writeState: state => writes.push(JSON.parse(JSON.stringify(state))),
@@ -494,5 +494,80 @@ test('rollover alerts: partial destination delivery survives restart', async () 
   assert.match(restarted.calls[0].url, /\/hook$/);
   assert.equal(restarted.calls[0].body.event, 'rollover_alert');
   assert.equal(restarted.calls[0].body.hoursBeforeReset, 24);
+});
+
+test('auth alerts: Claude error gives actionable steps and Refresh button', async () => {
+  const h = harness();
+  const state = {};
+  const cfg = { ...config, webhookUrl: '' };
+  const t0 = new Date('2026-12-02T16:20:00Z').getTime();
+  const data = {
+    anthropic: {
+      status: 'error',
+      error: 'Claude: Claude CLI auth detected, but quota was unavailable from the local CLI and OAuth credential sources.',
+    },
+  };
+  await h.context.runAlerts(data, state, cfg, t0, {});
+  assert.equal(h.calls.length, 1);
+  const body = h.calls[0].body;
+  assert.match(body.text, /authentication expired/i);
+  assert.match(body.text, /ssh khpi5/);
+  assert.match(body.text, /claude auth login/);
+  assert.match(body.text, /30 days/);
+  assert.match(body.text, /no SSH tunnel/);
+  assert.match(body.text, /Detail:/);
+  const buttons = body.reply_markup.inline_keyboard.flat();
+  assert.ok(buttons.some(b => b.callback_data === 'aiud:refresh'));
+  assert.ok(buttons.some(b => b.callback_data === 'aiud:board'));
+  assert.ok(buttons.some(b => b.url === 'https://fixture.invalid'));
+});
+
+test('auth alerts: skipped auth failures alert once, ignore transient rate-limits, and clear on recovery', async () => {
+  const h = harness();
+  const state = {};
+  const cfg = { ...config, webhookUrl: '' };
+  const t0 = new Date('2026-12-02T16:30:00Z').getTime();
+
+  // Transient rate-limit / too-soon skipped messages must not page
+  await h.context.runAlerts({}, state, cfg, t0, {}, {
+    anthropic: 'Claude login needs attention (too-soon: refresh attempted ~5m ago)',
+  });
+  await h.context.runAlerts({}, state, cfg, t0 + 60_000, {}, {
+    anthropic: 'Claude login needs attention (rate-limited: token endpoint returned HTTP 429)',
+  });
+  assert.equal(h.calls.length, 0);
+
+  // Real cleared-login skipped failure fires once and dedupes
+  const skipped = {
+    anthropic: 'Claude login needs attention (no-refresh-token: login was cleared on disk; run claude auth login on the host)',
+  };
+  await h.context.runAlerts({}, state, cfg, t0 + 120_000, {}, skipped);
+  await h.context.runAlerts({}, state, cfg, t0 + 180_000, {}, skipped);
+  assert.equal(h.calls.length, 1);
+  assert.match(h.calls[0].body.text, /claude auth login/);
+  assert.ok(state.authAlerts?.anthropic?.sentAt);
+
+  // Recovery clears dedupe state so a future expiry can alert again
+  await h.context.runAlerts({
+    anthropic: { status: 'ok', label: 'Claude', entries: [] },
+  }, state, cfg, t0 + 240_000, {}, {});
+  assert.equal(state.authAlerts?.anthropic, undefined);
+});
+
+test('auth alerts: renders provider-specific instructions for all providers and fallback', () => {
+  const h = harness();
+  const cases = [
+    ['openai', 'ChatGPT', /opencode auth login -p openai/],
+    ['google-antigravity', 'Gemini · Antigravity', /opencode auth login/],
+    ['opencode-go', 'OpenCode Go', /opencode auth login -p opencode-go/],
+    ['alibaba-coding-plan', 'Qwen', /qwen-openapi-setup\.sh/],
+    ['zai', 'Z\.ai', /zai-coding-plan/],
+    ['unknown-provider', 'Custom', /Refresh session credentials on <code>khpi5<\/code>/],
+  ];
+  for (const [id, label, pattern] of cases) {
+    const text = h.context.buildAuthAlertText(id, label, 'HTTP 401 unauthorized');
+    assert.match(text, pattern);
+    assert.match(text, /Detail:/);
+  }
 });
 

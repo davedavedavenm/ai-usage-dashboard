@@ -859,6 +859,80 @@ function buildRolloverKeyboard() {
   return { inline_keyboard: [row] };
 }
 
+function authAlertHost() {
+  return typeof COLLECTOR_NAME === "string" && COLLECTOR_NAME && COLLECTOR_NAME !== "collector"
+    ? COLLECTOR_NAME
+    : "the host";
+}
+
+function buildAuthAlertKeyboard() {
+  const row1 = [
+    { text: "🔄 Refresh", callback_data: "aiud:refresh" },
+    { text: "📊 Board", callback_data: "aiud:board" },
+  ];
+  const urlBtn = dashboardUrlButton();
+  return { inline_keyboard: urlBtn ? [row1, [urlBtn]] : [row1] };
+}
+
+function buildAuthAlertText(id, label, errMsg) {
+  const host = esc(authAlertHost());
+  const headline = `<b>🔑 ${esc(label)} — authentication expired</b>`;
+  let body;
+  switch (id) {
+    case "anthropic":
+      body =
+        "Claude logins expire every ~30 days and cannot auto-renew.\n\n" +
+        "<b>What to do:</b>\n" +
+        `1. SSH in: <code>ssh ${host}</code>\n` +
+        "2. Run: <code>claude auth login</code>\n" +
+        "3. Open the printed link in any browser, sign in, and paste the code back (no SSH tunnel needed).\n" +
+        "4. Tap 🔄 Refresh below or wait ≤10 min.";
+      break;
+    case "openai":
+      body =
+        "The ChatGPT OAuth refresh token expired or was revoked.\n\n" +
+        "<b>What to do:</b>\n" +
+        `1. SSH in: <code>ssh ${host}</code> and run <code>opencode auth login -p openai</code>\n` +
+        `2. From your PC, tunnel the printed port: <code>ssh -L &lt;port&gt;:localhost:&lt;port&gt; ${host} -N</code>\n` +
+        "3. Open the printed URL in your browser to finish login, then tap 🔄 Refresh.";
+      break;
+    case "google-antigravity":
+      body =
+        "The Antigravity OAuth session expired.\n\n" +
+        "<b>What to do:</b>\n" +
+        `1. SSH in: <code>ssh ${host}</code> and run <code>opencode auth login</code> → choose Google (Antigravity)\n` +
+        `2. From your PC, tunnel the printed port: <code>ssh -L &lt;port&gt;:localhost:&lt;port&gt; ${host} -N</code>\n` +
+        "3. Open the printed URL in your browser to finish login, then tap 🔄 Refresh.";
+      break;
+    case "opencode-go":
+      body =
+        "The OpenCode Go API key expired.\n\n" +
+        "<b>What to do:</b>\n" +
+        "1. Create a new API key in OpenCode Console.\n" +
+        `2. Paste it in Dashboard → Settings (or run <code>opencode auth login -p opencode-go</code> on <code>${host}</code>), then tap 🔄 Refresh.`;
+      break;
+    case "alibaba-coding-plan":
+      body =
+        "The Alibaba Bailian credentials failed.\n\n" +
+        "<b>What to do:</b>\n" +
+        "1. Check or rotate the main-account AccessKey in Alibaba Cloud RAM.\n" +
+        `2. SSH into <code>${host}</code> and run <code>bash /home/dave/stacks/ai-usage-dashboard/collector/qwen-openapi-setup.sh</code>.`;
+      break;
+    case "zai":
+      body =
+        "The Z.ai API key was rejected.\n\n" +
+        "<b>What to do:</b>\n" +
+        "1. Generate a fresh API key in Z.ai.\n" +
+        `2. Update <code>zai-coding-plan</code> in <code>~/.local/share/opencode/auth.json</code> on <code>${host}</code>, then tap 🔄 Refresh.`;
+      break;
+    default:
+      body = `Refresh session credentials on <code>${host}</code> to resume collection, then tap 🔄 Refresh.`;
+      break;
+  }
+  const detail = `\n\n<i>Detail:</i> <code>${esc(String(errMsg || "").slice(0, 180))}</code>`;
+  return `${headline}\n${body}${detail}`;
+}
+
 function buildStages(threshold) {
   const final = Math.max(5, Math.min(Number(threshold) || 15, 49));
   return [
@@ -1091,25 +1165,25 @@ async function runResetNotifications(providers, state, cfg, now = Date.now(), bo
   }
 }
 
-async function runAuthAlerts(providers, state, cfg, now = Date.now()) {
+async function runAuthAlerts(providers, state, cfg, now = Date.now(), skipped = {}) {
   const authRe = /\b(auth(?:entication)?|cookie|401|403|unauthorized|forbidden|expired|login|re-?login|reauth|token\s+invalid)\b/i;
-  for (const [id, r] of Object.entries(providers || {})) {
-    if (!r) continue;
-    const isErr = r.status === "error";
-    const errMsg = String(r.error || "");
-    if (!isErr) {
+  const transientRe = /429|rate-limited|too-soon/i;
+  const ids = new Set([...Object.keys(providers || {}), ...Object.keys(skipped || {})]);
+  for (const id of ids) {
+    const r = providers?.[id];
+    if (r && r.status !== "error") {
       if (state.authAlerts?.[id]) {
         delete state.authAlerts[id];
         writeState(state);
       }
       continue;
     }
-    if (!authRe.test(errMsg) || /429/.test(errMsg)) continue;
+    const errMsg = r?.status === "error" ? String(r.error || "") : String(skipped?.[id] || "");
+    if (!errMsg || !authRe.test(errMsg) || transientRe.test(errMsg)) continue;
     if (state.authAlerts?.[id]?.sentAt) continue;
-    const label = PROVIDER_LABELS[id] || r.label || id;
+    const label = PROVIDER_LABELS[id] || r?.label || id;
     if (cfg.token && cfg.chatId) {
-      const text = `<b>🔑 ${esc(label)} — authentication expired</b>\n<code>${esc(errMsg.slice(0, 180))}</code>\nRefresh session credentials to resume collection.`;
-      const result = await sendTelegram(cfg, text, buildRolloverKeyboard());
+      const result = await sendTelegram(cfg, buildAuthAlertText(id, label, errMsg), buildAuthAlertKeyboard());
       if (result.ok) {
         state.authAlerts = state.authAlerts || {};
         state.authAlerts[id] = { sentAt: new Date(now).toISOString(), error: errMsg.slice(0, 120) };
@@ -1121,7 +1195,7 @@ async function runAuthAlerts(providers, state, cfg, now = Date.now()) {
   }
 }
 
-async function runAlerts(providers, state, cfg, now = Date.now(), botState = {}) {
+async function runAlerts(providers, state, cfg, now = Date.now(), botState = {}, skipped = {}) {
   if (!cfg.enabled || (!cfg.token && !cfg.webhookUrl)) {
     console.log(JSON.stringify({ at: new Date().toISOString(), alerts: "disabled" }));
     return;
@@ -1208,7 +1282,7 @@ async function runAlerts(providers, state, cfg, now = Date.now(), botState = {})
     }
   }
   await runResetNotifications(providers, state, cfg, now, botState);
-  await runAuthAlerts(providers, state, cfg, now);
+  await runAuthAlerts(providers, state, cfg, now, skipped);
   await runRolloverAlerts(providers, state, cfg, now, botState);
 }
 
@@ -1419,7 +1493,7 @@ async function main() {
     collector: COLLECTOR_NAME,
     providers,
   };
-  await runAlerts(providers, state, readAlertConfig(), Date.now(), readBotState());
+  await runAlerts(providers, state, readAlertConfig(), Date.now(), readBotState(), skipped);
   const key = readIngestKey();
   const res = await fetch(INGEST_URL, {
     method: "POST",
