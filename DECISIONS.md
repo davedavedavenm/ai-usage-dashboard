@@ -809,6 +809,24 @@ window shapes or failed probes. Qwen reports monthly credits used and total.
 Claude's all-products weekly cap can block an unused session. AMD uses idle
 for available models in the gateway load feed.
 
+## Collector dependencies and quota CLI compatibility — Active (2026-12-12)
+
+Pin `@slkiser/opencode-quota` at 4.8.1 for its Google fallback and guarded
+Dockerfile patches. The collector now uses `ws` 8.23.2 or later in the 8.x
+line. npm overrides update the pinned OpenCode, Babel and Solid dependencies
+that caused the 27 audit findings. Keep the lockfile in sync with package.json.
+
+The Babel module resolver expects a default export from glob 9. Its glob 14
+override needs the CommonJS namespace instead. The collector image adapts
+that import and exercises a wildcard root during the build. This compatibility
+step applies to Docker builds. The dashboard runs only the status CLI.
+Revisit the override and guard together when the upstream resolver changes.
+
+Verified a normal `npm ci`, zero findings in `npm audit` inside the deployed
+collector, and successful live status probes for Google, OpenAI and Anthropic.
+The audit covers the collector's npm dependency tree. Globally installed CLIs
+and operating system packages are outside this check.
+
 ## OpenCode Go API key is updatable from Web UI Settings and mirrored to `auth.json` by hash — Active (2026-11-18)
 
 OpenCode Go keys expire periodically (returning `401 Unauthorized` / `AuthError`),

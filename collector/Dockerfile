@@ -20,6 +20,20 @@ WORKDIR /collector
 COPY package.json package-lock.json ./
 RUN npm ci
 
+# The OpenTUI Babel resolver expects glob 9's default export. The patched
+# glob 14 exports hasMagic and sync on the CommonJS namespace instead.
+# Exercise a wildcard root so an incompatible upgrade fails during build.
+RUN node -e '\
+  const fs = require("node:fs"); \
+  const f = "node_modules/babel-plugin-module-resolver/lib/normalizeOptions.js"; \
+  const src = fs.readFileSync(f, "utf8"); \
+  const before = "_interopRequireDefault(require(\"glob\"))"; \
+  if (!src.includes(before)) throw Error("Review glob override: resolver import changed"); \
+  fs.writeFileSync(f, src.replace(before, "{ default: require(\"glob\") }")); \
+  require("@babel/core").transformSync("const example = 1", { \
+    configFile: false, babelrc: false, plugins: [["module-resolver", { root: ["./node_modules/@babel/*"] }]] \
+  });'
+
 # Patch the CLI's status live-entry cap from 2 to 12. The google-antigravity
 # probe reports one window per configured model (googleModels), and the
 # stock cap of 2 silently drops the rest. Upstream cap: quota-status.js
@@ -76,6 +90,10 @@ RUN node -e '\
   if (!s.includes(before)) { console.error("PATCH GUARD FAILED: GOOGLE_QUOTA_API_URL not found in " + f); process.exit(1); } \
   fs.writeFileSync(f, s.replace(before, after)); \
   console.log("patched GOOGLE_QUOTA_API_URL -> daily host in " + f);'
+
+# Load the actual status command and Google probe without credentials.
+RUN node_modules/.bin/opencode-quota status --help > /dev/null && \
+    node --input-type=module -e 'import "./node_modules/@slkiser/opencode-quota/dist/lib/google.js"'
 
 COPY *.mjs ./
 
