@@ -17,6 +17,7 @@ from board_render import (
     compute_best_headroom,
     format_countdown,
     render_board_png,
+    shared_gemini_window,
     unwrap_latest,
 )
 
@@ -120,24 +121,21 @@ class BotApp:
             if not isinstance(r, dict):
                 continue
             label = PROVIDER_LABELS.get(pid, r.get("label") or pid)
+            seen_shared = False
             for e in r.get("entries") or []:
                 reset_at = e.get("resetAt")
                 if e.get("renderType") != "percent" or not reset_at:
                     continue
-                if pid == "google-antigravity" and e.get("window") in {
-                    "agy-g3image",
-                    "agy-g4neon",
-                    "agy-g4hydrogen",
-                    "agy-g4carbon",
-                    "agy-g4argon-5h",
-                }:
+                shared = shared_gemini_window(pid, e)
+                if shared and seen_shared:
                     continue
                 try:
                     norm = reset_at if reset_at.endswith("Z") or "+" in reset_at[-6:] else reset_at + "Z"
                     ts = datetime.fromisoformat(norm.replace("Z", "+00:00")).timestamp() * 1000
                 except ValueError:
                     continue
-                name = "Gemini 5h" if pid == "google-antigravity" and e.get("window") == "agy-g3flash" else (e.get("name") or e.get("window"))
+                seen_shared = seen_shared or shared
+                name = "Gemini 5h" if shared else (e.get("name") or e.get("window"))
                 pct = int(round(e.get("percentRemaining") or 0))
                 tag = " 🚫 limited" if e.get("limited") else ""
                 rows.append((ts, f"• <b>{html.escape(label)}</b> · {html.escape(str(name))} ({pct}%{tag}): {html.escape(format_countdown(reset_at, now_ms))}"))

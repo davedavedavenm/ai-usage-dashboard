@@ -104,10 +104,12 @@ host cron was removed 2026-09-14.
   limit — and is exactly what the Antigravity app's View Usage panel shows.
   The Claude/GPT rows come from there: the per-model Claude `quotaInfo` is
   **not** a live allowance (a near-constant ~50%, DECISIONS.md 2026-11-24).
-  The Gemini 4 rows (Neon, Hydrogen, Carbon, Argon) come from
-  `fetchAvailableModels`, which the pinned CLI's older User-Agent cannot see;
-  since 2026-11-24 Argon sits on the shared Gemini 5 h bucket and the summary
-  has no Argon group. When two endpoints disagree, read the desktop View Usage
+  Read the picker IDs and image list from
+  `fetchAvailableModels` for the active model set. Internal Flash aliases
+  survive retirement and Argon is absent as of 2026-12-12. A disabled 5 h
+  window and exhausted weekly quota can leave only the weekly reset on each
+  model. Show the cap without inventing a percentage (DECISIONS.md 2026-12-12).
+  When two endpoints disagree, read the desktop View Usage
   panel before choosing (DECISIONS.md 2026-11-24). Z.ai shares the family: limit rows
   are keyed by `unit` (3 = 5 h, 6 = weekly), not by the `type` name, which Z.ai has
   already renamed once. Z.ai publishes no monthly quota; the plan renewal date

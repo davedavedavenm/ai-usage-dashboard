@@ -745,8 +745,8 @@ footer {
 
 <script>
 const META = {
-  anthropic:            { name: "Claude",            sub: "Anthropic Max/Pro",     accent: "#e5484d", hint: "On the server: refresh Anthropic login (claude / opencode auth)." },
-  openai:               { name: "ChatGPT",           sub: "OpenAI Plus/Pro",       accent: "#10a37f", hint: "On the server: <code>opencode auth login -p openai</code>" },
+  anthropic:            { name: "Claude",            sub: "Anthropic usage",     accent: "#e5484d", hint: "On the server: refresh Anthropic login (claude / opencode auth)." },
+  openai:               { name: "ChatGPT",           sub: "OpenAI · Codex",       accent: "#10a37f", hint: "On the server: <code>opencode auth login -p openai</code>" },
   zai:                  { name: "Z.ai",              sub: "GLM Coding Plan",       accent: "#ec4899", hint: "Check <code>opencode auth</code> for zai-coding-plan." },
   "opencode-go":        { name: "OpenCode Go",       sub: "opencode.ai",           accent: "#f2a93b", hint: "Update the OpenCode Go API key in Settings, or check <code>opencode auth</code> for opencode-go on the server." },
   "google-antigravity": { name: "Gemini · Antigravity", sub: "Google AI",          accent: "#5b8def", hint: "On the server: <code>opencode auth login</code> → Google (Antigravity)." },
@@ -826,11 +826,11 @@ function windowTag(w, name) {
   else if (/mcp|tool/i.test(w || "")) tag = "Tools (MCP)";
   else tag = (name || w || "—");
   if (/\(limited\)/i.test(name || "")) tag += " · limited";
-  return tag;
+  return esc(tag);
 }
 const WIN_ORDER = {
   "5h": 0, fiveHour: 0, rolling: 0,
-  "agy-g4neon": 0, "agy-g4hydrogen": 1, "agy-g4carbon": 2, "agy-g3flash": 3, "agy-g3image": 4, "agy-g3pro": 5, "agy-claude": 6,
+  "agy-g4neon": 0, "agy-g4carbon": 1, "agy-g4hydrogen": 2, "agy-gemini-nano-banana-3": 3, "agy-g3flash": 3, "agy-g3image": 4, "agy-g3pro": 5, "agy-claude": 6,
   weekly: 7, "agy-g4argon": 8, "agy-g4argon-5h": 8, "agy-gemini-weekly": 9, "agy-3p-weekly": 10, "agy-3p-5h": 11,
   monthly: 12, mcp: 13,
 };
@@ -838,8 +838,8 @@ const WIN_ORDER = {
 // time + 5h while unused. Only mark them rolling when the reset is still
 // inside that ~5h rolling horizon; when capped by a multi-day weekly reset
 // (> 6h out), show the real reset clock instead.
-function isRollingWindow(w, resetAt) {
-  const is5hRolling = /rolling/i.test(w || "") || /^agy-(?:g3flash|g3image|g3pro|g4hydrogen|g4neon|g4carbon|g4argon-5h|claude|3p-5h)$/i.test(w || "");
+function isRollingWindow(w, resetAt, sharedGemini) {
+  const is5hRolling = sharedGemini || /rolling/i.test(w || "") || /^agy-(?:g3flash|g3image|g3pro|g4hydrogen|g4neon|g4carbon|g4argon-5h|claude|3p-5h)$/i.test(w || "");
   if (!is5hRolling) return false;
   if (!resetAt) return true;
   const delta = Date.parse(resetAt) - Date.now();
@@ -880,7 +880,11 @@ function cardModel(id, prov) {
   const entries = prov?.entries || [];
   const degraded = id === "alibaba-coding-plan" && alive &&
     !entries.some(e => e.renderType === "percent" && e.percentRemaining != null);
-  const limited = entries.some(e => e && (e.limited === true || /\(limited\)/i.test(e.name || "")));
+  const percents = entries.filter(e => e.renderType === "percent" && e.percentRemaining != null).sort(sortWindows);
+  const bindingPct = id === "google-antigravity"
+    ? antigravityBindingEntry(percents)?.percentRemaining ?? null
+    : percents.length ? Math.min(...percents.map(e => e.percentRemaining)) : null;
+  const limited = bindingPct === 0 || entries.some(e => e && (e.limited === true || /\(limited\)/i.test(e.name || "")));
   const cls = alive && !degraded ? "" : status === "error" ? "err dead" : alive && degraded ? "degraded" : "dead";
   let stateChip = "";
   if (degraded) stateChip = `<span class="pstate warn">key mode</span>`;
@@ -890,7 +894,6 @@ function cardModel(id, prov) {
   else if (status === "ok") stateChip = `<span class="pstate ok">live</span>`;
   else stateChip = `<span class="pstate">not connected</span>`;
 
-  const percents = entries.filter(e => e.renderType === "percent" && e.percentRemaining != null).sort(sortWindows);
   const loads = entries.filter(e => e.renderType === "load" && typeof e.utilization === "number");
   const values = entries.filter(e => e.renderType !== "load" && (e.renderType !== "percent" || e.percentRemaining == null));
   let hero = null;
@@ -908,17 +911,10 @@ function cardModel(id, prov) {
         });
     }
   }
-  const others = id === "google-antigravity" ? percents : percents.filter(e => e !== hero);
+  // Keep the lead model in the model list, but don't repeat a weekly hero.
+  const showModel = id === "google-antigravity" && !/weekly/.test(hero?.window || "");
+  const others = showModel ? percents : percents.filter(e => e !== hero);
   const capped = percents.some(e => e.limited === true);
-  let bindingPct = null;
-  if (percents.length) {
-    if (id === "google-antigravity") {
-      const gemini = antigravityBindingEntry(percents);
-      bindingPct = gemini ? gemini.percentRemaining : null;
-    } else {
-      bindingPct = Math.min(...percents.map(e => e.percentRemaining));
-    }
-  }
   return {
     id, meta, status, alive, degraded, limited, entries, percents, loads, values,
     hero, others, capped, note: prov?.note || "",
@@ -932,7 +928,7 @@ const clampPct = v => Math.max(0, Math.min(100, Number(v) || 0));
 
 function miniA(e, capped, isHero) {
   const p = clampPct(e.percentRemaining);
-  const rolling = isRollingWindow(e.window, e.resetAt);
+  const rolling = isRollingWindow(e.window, e.resetAt, e.sharedGemini);
   // A non-rolling window without a reset is an unused allowance (Google's
   // summary omits the reset until the window starts; the Antigravity app's
   // View Usage panel shows the same "100% left" with no reset line).
@@ -994,7 +990,7 @@ function renderA(m) {
   let body = "";
   if (m.hero) {
     const p = clampPct(m.hero.percentRemaining);
-    const rolling = isRollingWindow(m.hero.window, m.hero.resetAt);
+    const rolling = isRollingWindow(m.hero.window, m.hero.resetAt, m.hero.sharedGemini);
     body += `<div class="bighero">
       <div class="bignum">${Math.round(p)}<small>%</small></div>
       <div class="heroside">
@@ -1018,9 +1014,9 @@ function renderA(m) {
   return `<section class="card ${m.cls}${m.stateCls}${wide}" style="--accent:${m.meta.accent}" data-provider="${m.id}">${head}${body}</section>`;
 }
 
-function miniC(e, isHero) {
+function miniC(e, isHero, capped) {
   const p = clampPct(e.percentRemaining);
-  return `<div class="mini${isHero ? " hero-row" : ""}" title="${esc(e.name)}">
+  return `<div class="mini${capped ? " capped" : ""}${isHero ? " hero-row" : ""}" title="${esc(e.name)}">
     <span class="mtag">${windowTag(e.window, e.name)}</span>
     <span class="mmeter ${pctClass(p)}"><i style="width:${p}%"></i></span>
     <span class="mpct ${pctClass(p)}">${Math.round(p)}%</span>
@@ -1040,14 +1036,14 @@ function renderC(m) {
   let reset = "";
   if (m.hero) {
     const p = clampPct(m.hero.percentRemaining);
-    const rolling = isRollingWindow(m.hero.window, m.hero.resetAt);
+    const rolling = isRollingWindow(m.hero.window, m.hero.resetAt, m.hero.sharedGemini);
     hero = `<div class="bignum">${Math.round(p)}<small>%</small></div><div class="band-window">${windowTag(m.hero.window, m.hero.name)}</div>`;
     bars = `<div class="primarybar"><i style="width:${p}%"></i></div>`;
     reset = m.hero.resetAt
       ? `in <b class="cd" data-at="${esc(m.hero.resetAt)}">—</b><span class="wclock">${rolling ? "rolling" : fmtClock(m.hero.resetAt)}</span>`
       : "rolling";
   }
-  if (m.others.length) bars += `<div class="band-minis">${m.others.map(e => miniC(e, e === m.hero)).join("")}</div>`;
+  if (m.others.length) bars += `<div class="band-minis">${m.others.map(e => miniC(e, e === m.hero, m.capped)).join("")}</div>`;
   const meta = `${m.values.map(e => valueA(e, m.id)).join("")}${m.note ? `<div class="note">${esc(m.note)}</div>` : ""}${sparkSVG(m.id)}`;
   return `<section class="band ${m.cls}${m.stateCls}" style="--accent:${m.meta.accent}" data-provider="${m.id}">
     ${head}<div class="band-hero">${hero}</div><div class="band-bars">${bars}</div>

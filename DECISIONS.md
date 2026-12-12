@@ -785,6 +785,30 @@ Nothing on the card shows the lifecycle tags yet. The Argon and 3.8 Flash rows
 will disappear by themselves once Google removes those models; do not invent a
 row for them after that.
 
+## Account usage and the Antigravity picker — Active (2026-12-12)
+
+The daily summary and picker agree on Neon, Carbon and Hydrogen. The picker
+also offers Claude Opus 5.5 and Sonnet 5.5. The image list names Nano Banana 3
+and Gemini 3.1 Flash Image. Argon is absent and Flash chat aliases remain only
+in the raw model map. This supersedes the Argon warning and fixed model list.
+Use picker IDs and image IDs, collapsing reasoning variants by model. A valid
+daily response is authoritative even when an old model has disappeared.
+
+At weekly exhaustion the summary reports zero and disables the 5 h bucket.
+Model quotaInfo can then contain only the weekly reset. Keep these models as
+“Weekly cap” value rows when the timestamps match. Use the weekly percentage
+and reset for the card and alerts. Preserve matching legacy 5 h exhaustion
+receipts for the same reset. The bot groups shared resets without requiring
+a Flash row. Headroom recommendations use the tightest applicable window
+and skip the separate Claude/GPT group.
+
+The Codex usage endpoint returns plan_type and model_usage, which the pinned
+CLI omits. Read these directly as text alongside the actual rate-limit windows.
+Credentials and refresh logic are unchanged. Keep CLI fallback for unsupported
+window shapes or failed probes. Qwen reports monthly credits used and total.
+Claude's all-products weekly cap can block an unused session. AMD uses idle
+for available models in the gateway load feed.
+
 ## OpenCode Go API key is updatable from Web UI Settings and mirrored to `auth.json` by hash — Active (2026-11-18)
 
 OpenCode Go keys expire periodically (returning `401 Unauthorized` / `AuthError`),
@@ -899,9 +923,9 @@ for fresh installs, and khpi5's `.env` pins LAN + tailnet.
 
 | Card | Probe | Credential | Renewal |
 |---|---|---|---|
-| Claude (anthropic) | opencode-quota CLI live probe | `~/.claude/.credentials.json` on khpi5 | **automatic**: `claude-token.mjs` refreshes via OAuth refresh_token ≥30 min before expiry (rate-limit/backoff state in `~/.claude/.oauth-refresh.json`); manual re-login only if refresh_token itself expires — SSH tunnel flow in README |
-| ChatGPT (openai) | opencode-quota CLI | opencode `auth.json` OAuth entry | **automatic**: `chatgpt-token.mjs` refreshes via OAuth refresh_token ≥30 min before expiry (rotation written back, backoff state in `~/.local/share/opencode/.openai-oauth-refresh.json`); manual re-login only if the refresh token itself is revoked — `opencode auth login -p openai` |
-| Gemini/Antigravity | opencode-quota CLI (`google-antigravity`, `googleModels` = plan model windows) | `~/.config/opencode/antigravity-accounts.json` | n/a while account valid (refresh handled inside the plugin's account store; manual re-login via `opencode auth login` → Google (Antigravity) if it ages out) |
+| Claude (anthropic) | OAuth usage API with CLI fallback | `~/.claude/.credentials.json` on khpi5 | **automatic**: `claude-token.mjs` refreshes via OAuth refresh_token ≥30 min before expiry (rate-limit/backoff state in `~/.claude/.oauth-refresh.json`); manual re-login only if refresh_token itself expires — SSH tunnel flow in README |
+| ChatGPT (openai) | Codex usage API with CLI fallback | opencode `auth.json` OAuth entry | **automatic**: `chatgpt-token.mjs` refreshes via OAuth refresh_token ≥30 min before expiry (rotation written back, backoff state in `~/.local/share/opencode/.openai-oauth-refresh.json`); manual re-login only if the refresh token itself is revoked — `opencode auth login -p openai` |
+| Gemini/Antigravity | Daily quota summary and catalogue with CLI fallback | `~/.config/opencode/antigravity-accounts.json` | n/a while account valid (refresh handled inside the plugin's account store; manual re-login via `opencode auth login` → Google (Antigravity) if it ages out) |
 | Z.ai | direct quota API (`monitor/usage/quota/limit`) + console subscription API (`biz/subscription/list`) | `auth.json` API key | n/a (long-lived key); billing renewal date read from the subscription endpoint — live plan is **annual**, next renewal 2027-09-22 |
 | OpenCode Go | direct usage API | `auth.json` API key (or Web UI Settings mirrored to `auth.json`) | **manual** — key expires; renew in Web UI Settings (or via OpenCode Console + `opencode auth login -p opencode-go` on khpi5) |
 | Qwen (Alibaba Token Plan) | token-plan usage API via `bailian-cli` (real percentages); token-plan key probe fallback | main-account AccessKey at `data/bailian/config.json` (self-refreshing console token) + `auth.json` key | **automatic** — token refresh via the AccessKey; browser path retired 2026-09-14 |

@@ -135,12 +135,12 @@ If the AccessKey source fails, the collector degrades through the legacy
 
 | Card | Source | Auth |
 |---|---|---|
-| Claude | `anthropic` (via opencode-quota CLI) | Claude Code OAuth (`claude login`) |
-| ChatGPT | `openai` (via opencode-quota CLI) | `opencode auth login -p openai` |
+| Claude | Anthropic OAuth usage API with CLI fallback. An exhausted weekly window blocks the session. | Claude Code OAuth (`claude login`) |
+| ChatGPT | Codex usage API with CLI fallback. `plan_type` and per-model availability are informational. | `opencode auth login -p openai` |
 | Z.ai | direct quota API + console subscription API (`biz/subscription/list`, for the plan renewal date) | auth.json `zai-coding-plan` API key |
 | OpenCode Go | direct usage API | Web UI Settings (`opencodeGoApiKey`, mirrored to `auth.json`) or `auth.json` `opencode-go` key |
-| Gemini · Antigravity | `google-antigravity` (opencode-quota CLI plus Google's own quota APIs) — one card for the Google AI plan. Gemini Flash and Gemini Image come from the CLI; Gemini Neon, Gemini Hydrogen, Gemini Carbon and G4Argon from the daily model catalogue (all six share the Gemini 5 h bucket); Gemini weekly and the Claude/GPT weekly + 5 h rows from the Antigravity quota-summary endpoint, which is what the app's View Usage panel shows. A `not reported` Argon row appears only if neither endpoint reports it. GPT-OSS is not shown. | `opencode auth login` → Google (Antigravity) |
-| Qwen | Alibaba Token Plan usage API (direct gateway call, `bailian-cli`-maintained token) / token-plan probe | main-account AccessKey in `data/bailian` (self-refreshing console token); legacy browser + cookie + key fallbacks |
+| Gemini · Antigravity | Daily quota summary plus the chat picker and image list from `fetchAvailableModels`. Only reported percentages affect usage. Models blocked by the weekly limit stay visible. The Claude/GPT windows are separate. | `opencode auth login` → Google (Antigravity) |
+| Qwen | Alibaba Token Plan usage API for monthly percentage, credits and reset, with token-plan key fallback | main-account AccessKey in `data/bailian` (self-refreshing console token); legacy browser + cookie + key fallbacks |
 | Radeon Cloud | AMD Token Factory load API (`/radeon/api/tokenfactory/load`) — live per-model load/availability of the public free model APIs; the card note repeats the feed's own `scope` word | none (public feed) |
 
 Exhausted windows are shown as 0% left, not hidden. Each card's big number

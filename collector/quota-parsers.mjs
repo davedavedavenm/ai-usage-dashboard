@@ -108,6 +108,7 @@ function parseAnthropicWindow(win) {
     if (Number.isFinite(ms)) resetAt = new Date(ms).toISOString();
   }
   return {
+    limited: used >= 100,
     percentRemaining: Math.max(0, Math.min(100, Math.round(100 - used))),
     resetAt,
   };
@@ -125,6 +126,9 @@ export function parseAnthropicOAuthUsage(data) {
       { name: "5h", renderType: "percent", percentRemaining: five.percentRemaining, resetAt: five.resetAt, window: "5h" },
       { name: "Weekly", renderType: "percent", percentRemaining: seven.percentRemaining, resetAt: seven.resetAt, window: "weekly" },
     ];
+    // A full session is unusable when the account-wide weekly cap is reached.
+    if (five.limited) entries[0].limited = true;
+    if (seven.limited) entries[1].limited = true;
     const rows = Array.isArray(root.seven_day_breakdown?.rows) ? root.seven_day_breakdown.rows : [];
     const activeRows = rows
       .filter(r => r && typeof r.display_name === "string" && typeof r.percent === "number" && r.percent > 0)
@@ -134,6 +138,35 @@ export function parseAnthropicOAuthUsage(data) {
     return result;
   }
   return null;
+}
+
+// Keep the CLI fallback for unrecognised windows and plans with extra limits.
+// model_usage reports availability, never an independent percentage.
+export function parseCodexUsage(data, now = Date.now()) {
+  const limits = data?.rate_limit;
+  if (!limits || data.code_review_rate_limit?.primary_window || data.spend_control?.individual_limit) return null;
+  const entries = [];
+  for (const raw of [limits.primary_window, limits.secondary_window]) {
+    if (!raw) continue;
+    const window = { 18000: "5h", 604800: "weekly", 2628000: "monthly" }[raw.limit_window_seconds];
+    if (!window || !Number.isFinite(raw.used_percent) || entries.some(e => e.window === window)) return null;
+    const ms = raw.reset_at > 0 ? raw.reset_at * 1000 : raw.reset_after_seconds > 0 ? now + raw.reset_after_seconds * 1000 : NaN;
+    const resetAt = Number.isFinite(new Date(ms).getTime()) ? new Date(ms).toISOString() : undefined;
+    entries.push({
+      name: { "5h": "5h", weekly: "Weekly", monthly: "Monthly" }[window],
+      window, renderType: "percent", percentRemaining: Math.round(clampPercent(100 - raw.used_percent)), resetAt,
+      ...(raw.used_percent >= 100 ? { limited: true } : {}),
+    });
+  }
+  if (!entries.length) return null;
+  if (typeof data.plan_type === "string" && /^[a-z0-9_-]{1,40}$/i.test(data.plan_type)) {
+    entries.push({ name: "Plan", renderType: "value", value: data.plan_type });
+  }
+  for (const [name, model] of Object.entries(data.model_usage || {})) {
+    if (typeof model?.available !== "boolean" || !/^[a-z0-9._-]{1,80}$/i.test(name)) continue;
+    entries.push({ name, renderType: "value", value: model.available ? "Available" : "Unavailable" });
+  }
+  return { status: "ok", label: "openai", entries };
 }
 
 const ANTIGRAVITY_MODEL_SPECS = [
@@ -341,7 +374,7 @@ export function antigravityCarbonEntry(modelsMap) {
 // card and alert code see it. The id is spelled "GPT-OSS" in display output
 // and "GPTOSS" in the host config - match both.
 export function filterAntigravityDisplayEntries(entries) {
-  return (entries || []).filter(e => e && !/gpt[-_]oss/i.test(String(e.name || "")));
+  return (entries || []).filter(e => e && !/gpt[-_]?oss/i.test(String(e.name || "")));
 }
 
 // v1internal:retrieveUserQuotaSummary (UA antigravity/cli/1.4.7+) publishes
@@ -441,29 +474,53 @@ export function antigravityQuotaSummaryFiveHour(body) {
   return out;
 }
 
-// Fallback when the quota-summary endpoint does not return an Argon bucket.
-// The old fetchAvailableModels / retrieveUserQuota path omits Argon, but that
-// is an endpoint limitation, not proof the account lacks the model. Keep the
-// row honest: "not reported", plus the tier readback for diagnostics.
-export function antigravityG4ArgonUnavailable(plan) {
-  const tier = plan?.ok && typeof plan.tier === "string" ? plan.tier : "";
-  const paid = plan?.ok && typeof plan.paidTier === "string" ? plan.paidTier : "";
-  const contradiction = Boolean(tier && paid && tier !== paid);
-  const tierNote = contradiction
-    ? ` (loadCodeAssist still answers ${tier} while naming ${paid} as the paid tier)`
-    : tier
-      ? ` (loadCodeAssist answers ${tier})`
-      : "";
-  return {
-    entry: {
-      name: "G4Argon",
-      renderType: "value",
-      value: "not reported by Google",
-      window: "agy-g4argon",
-      degraded: true,
-    },
-    note: `Neither Google's quota summary nor its model catalogue returned a G4Argon bucket this run${tierNote}; the Antigravity app may still offer the model. This is not proof the model is unavailable.`,
-  };
+// Only the picker and image list describe user-facing models. Internal Flash
+// aliases can survive in models long after the chat option has disappeared.
+export function antigravityPickerRows(catalogue, summary) {
+  const sorts = Array.isArray(catalogue?.agentModelSorts) ? catalogue.agentModelSorts : [];
+  const groups = sorts.flatMap(s => s?.groups || []);
+  const picker = groups.flatMap(g => g?.modelIds || []);
+  if (!picker.length || !catalogue?.models) return null;
+  const images = new Set(Array.isArray(catalogue.imageGenerationModelIds) ? catalogue.imageGenerationModelIds : []);
+  const rows = new Map();
+  const thirdParty = new Set();
+  const buckets = summary?.groups?.flatMap(g => g?.buckets || []) || [];
+  const weekly = buckets.find(b => b?.bucketId === "gemini-weekly" && !b.disabled);
+  const short = buckets.find(b => b?.bucketId === "gemini-5h");
+  const capped = weekly?.remainingFraction === 0 && short?.disabled === true;
+  for (const id of [...picker, ...images]) {
+    if (typeof id !== "string" || !/^[a-z0-9.-]+$/i.test(id) || /-disabled$/i.test(id)) continue;
+    const model = catalogue.models[id];
+    if (!model || model.disabled || typeof model.displayName !== "string") continue;
+    const label = model.displayName.replace(/\s*\((?:x?high|medium|low)\)$/i, "").trim();
+    if (/^claude-/i.test(id)) {
+      thirdParty.add(label);
+      continue;
+    }
+    if (!/^gemini-/.test(id) || !label) continue;
+    const base = id.replace(/-(?:x?high|medium|low)$/, "");
+    const window = ({
+      "gemini-4-argon": "agy-g4argon-5h", "gemini-3.1-flash-image": "agy-g3image",
+      "gemini-3.8-flash": "agy-g3flash",
+    })[base] || "agy-" + base.replace(/^gemini-(\d+)-/, "g$1");
+    const name = label.replace(/^Gemini 4 /, "Gemini ");
+    const quota = model.quotaInfo;
+    if (rows.get(window)?.renderType === "percent") continue;
+    if (capped && weekly.resetTime && quota?.resetTime === weekly.resetTime) {
+      // A reset-only quotaInfo has no fraction. Don't invent a 5h window.
+      rows.set(window, { name, window, renderType: "value", value: "Weekly cap" });
+    } else if (!capped && Number.isFinite(quota?.remainingFraction)) {
+      rows.set(window, { ...summaryBucketEntry(quota, name, window), sharedGemini: true });
+    } else if (quota && !rows.has(window)) {
+      rows.set(window, { name, window, renderType: "value", value: "No percentage" });
+    }
+  }
+  if (!rows.size) return null;
+  const entries = [...rows.values()];
+  if (!entries.some(e => e.renderType === "percent") && !short?.disabled && Number.isFinite(short?.remainingFraction)) {
+    entries.push(summaryBucketEntry(short, "Gemini 5h", "agy-gemini-5h"));
+  }
+  return { entries, thirdParty: [...thirdParty], capped };
 }
 
 const MAX_RETAIN_AGE_MS = 24 * 60 * 60 * 1000;

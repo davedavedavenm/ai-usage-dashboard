@@ -50,7 +50,7 @@ function writeSidecar(patch) {
 // The account id lives in JWT claims (chatgpt_account_id); opencode extracts it
 // on login/refresh and keeps it in auth.json. Preserve whatever we already have
 // unless the fresh tokens carry a claim.
-function extractAccountId(token) {
+export function extractAccountId(token) {
   if (typeof token !== "string" || !token.includes(".")) return undefined;
   try {
     const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64").toString());

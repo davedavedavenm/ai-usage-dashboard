@@ -27,6 +27,26 @@ function harness(replies = []) {
   return { context, calls, writes, logs };
 }
 
+test('weekly exhaustion prevents short-window suggestions and reuses the old matching Gemini receipt', async () => {
+  const h = harness();
+  const resetAt = '2026-12-12T22:11:23Z';
+  const data = { 'google-antigravity': { status: 'ok', entries: [
+    { window: 'agy-gemini-weekly', name: 'Gemini weekly', renderType: 'percent', percentRemaining: 0, resetAt },
+    { window: 'agy-3p-weekly', name: 'Claude/GPT weekly', renderType: 'percent', percentRemaining: 100 },
+  ] } };
+  assert.equal(h.context.bestHeadroomLines(data), '');
+  assert.equal(h.context.bestHeadroomLines({anthropic: {entries: [
+    {window:'5h', renderType:'percent', percentRemaining:100},
+    {window:'weekly', renderType:'percent', percentRemaining:0},
+  ]}}), '');
+  const state = { alerts: { 'google-antigravity': { winKey: 'agy-gemini-5h|' + resetAt, stages: { 0: true } } } };
+  await h.context.runAlerts(data, state, config);
+  assert.equal(h.calls.length, 0);
+  data['google-antigravity'].entries[0].resetAt = '2026-12-19T22:11:23Z';
+  await h.context.runAlerts(data, state, config);
+  assert.equal(h.calls.length, 2);
+});
+
 test('HTTP failure and Telegram negative/missing receipt cannot advance sent state', async () => {
   for (const response of [{ status: 500, ok: false, body: { ok: true } }, { status: 200, ok: true, body: { ok: false } }, { status: 200, ok: true, body: {} }, new Error('secret URL')]) {
     const h = harness([response]);

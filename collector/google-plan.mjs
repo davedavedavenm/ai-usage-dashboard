@@ -1,18 +1,7 @@
 // Google (Antigravity) plan probe.
 //
-// The quota CLI's per-model windows come from Google's quota buckets, and those
-// buckets are a constant "full" for accounts Google does not meter — which reads
-// on the dashboard as four 100% rows that never move. This probe reads the
-// account's plan from `v1internal:loadCodeAssist` and, separately, the live
-// G4Argon bucket from `v1internal:retrieveUserQuotaSummary` (the older
-// per-model endpoints omit Argon entirely), so the card can show a real
-// percentage instead of a placeholder.
-//
-// Two more jobs since then: the summary's plan-level group buckets are what
-// the Antigravity app's View Usage panel shows (Gemini Models, Claude and GPT
-// models — each a weekly and a 5h limit), and the Gemini 4 rows (Neon,
-// Hydrogen, Carbon, Argon) are read from the model catalogue with the newer
-// UA because the pinned CLI's older UA cannot see them.
+// The daily summary supplies plan windows. The model picker and image list
+// distinguish offered models from internal aliases in fetchAvailableModels.
 //
 // Credentials come from the files the antigravity plugin already owns: the
 // account store (refresh token + project) and the plugin's companion package
@@ -20,18 +9,19 @@
 // package — the quota CLI reads the same file). Nothing is copied, written, or
 // logged: no token, email, or client secret ever leaves this module.
 
-import { existsSync, readFileSync, readdirSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { randomUUID } from "crypto";
-import { antigravityArgonEntry, antigravityCarbonEntry, antigravityHydrogenEntry, antigravityNeonEntry, antigravityQuotaSummaryArgon, antigravityQuotaSummaryFiveHour, antigravityQuotaSummaryWeekly } from "./quota-parsers.mjs";
+import {
+  antigravityPickerRows, isConstantAntigravityReport, renameAntigravityDisplayEntries,
+  filterAntigravityDisplayEntries, antigravityArgonEntry, antigravityCarbonEntry,
+  antigravityHydrogenEntry, antigravityNeonEntry, antigravityQuotaSummaryArgon,
+  antigravityQuotaSummaryFiveHour, antigravityQuotaSummaryWeekly,
+} from "./quota-parsers.mjs";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const LOAD_CODE_ASSIST_URL = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
-// The summary endpoint is the only one that publishes the Gemini 4 Argon
-// bucket. It also requires the newer AGY client UA; the old UA returns only
-// the Claude/GPT family (verified 2026-10-30).
-//
 // Host order matters: the daily host is what Antigravity's own client reads,
 // and production can serve stale buckets. Verified live 2026-11-08 with the
 // same token/project/UA: production answered G4Argon 0.84% with a 22 h reset
@@ -120,18 +110,16 @@ async function post(url, { headers, body, timeoutMs = PROBE_TIMEOUT_MS }) {
 // Returns { ok, tier, paidTier, upgradeOffered, project, ...found } on success
 // and { ok: false, error, ...found } on failure, where `found` carries whatever
 // was read before the outcome and is identical in both:
-//   argon, argonSource  - the live G4Argon percent entry: from the
-//       quota-summary group when Google still publishes it, otherwise from the
-//       model catalogue's own gemini-4-argon-* bucket (since 2026-11-24 that
-//       bucket is the shared Gemini 5 h one); argonSource names the endpoint.
-//   hydrogen, neon, carbon - the Gemini 4 entries from the model catalogue.
+//   picker - offered Gemini rows and third-party names from the catalogue.
+//   argon - a separate summary bucket if present. Without picker metadata
+//       the named model helpers provide fallback rows for older catalogues.
 //   weekly, fiveHour   - the summary's group buckets. This is the source the
 //       Antigravity app's View Usage panel shows, so it is the authority for
 //       the Claude/GPT family (panel checked 2026-11-24).
 // A failed plan probe must never take the collector down or change what it
 // publishes.
 export async function probeGooglePlan() {
-  const found = { argon: null, argonSource: null, hydrogen: null, neon: null, carbon: null, weekly: [], fiveHour: [] };
+  const found = { picker: null, argon: null, argonSource: null, hydrogen: null, neon: null, carbon: null, weekly: [], fiveHour: [] };
   const fail = error => ({ ok: false, error, ...found });
   try {
     const account = readAccount();
@@ -152,66 +140,45 @@ export async function probeGooglePlan() {
     const token = await tokenResponse.json().catch(() => null);
     if (!token?.access_token) return fail("Antigravity token refresh returned no access token");
 
-    try {
-      for (const summaryUrl of QUOTA_SUMMARY_URLS) {
-        const summaryResponse = await post(summaryUrl, {
-          headers: {
-            Authorization: "Bearer " + token.access_token,
-            "Content-Type": "application/json",
-            "User-Agent": QUOTA_SUMMARY_UA,
-            "x-activity-request-id": randomUUID(),
-          },
-          body: JSON.stringify({ project: account.projectId }),
-        });
-        if (!summaryResponse.ok) continue;
-        const summary = await summaryResponse.json().catch(() => null);
-        // Keep the daily host's group rows even when production has to supply
-        // the Argon bucket: production serves stale Gemini buckets (2026-11-08).
-        if (!found.weekly.length) found.weekly = antigravityQuotaSummaryWeekly(summary);
-        if (!found.fiveHour.length) found.fiveHour = antigravityQuotaSummaryFiveHour(summary);
-        const summaryArgon = antigravityQuotaSummaryArgon(summary);
-        if (summaryArgon) {
-          found.argon = summaryArgon;
-          found.argonSource = "summary";
-          break;
+    async function readDailyFirst(urls, usable) {
+      for (const url of urls) {
+        try {
+          const response = await post(url, {
+            headers: {
+              Authorization: "Bearer " + token.access_token,
+              "Content-Type": "application/json",
+              "User-Agent": QUOTA_SUMMARY_UA,
+              "x-activity-request-id": randomUUID(),
+            },
+            body: JSON.stringify({ project: account.projectId }),
+          });
+          if (!response.ok) continue;
+          const data = await response.json();
+          if (usable(data)) return data;
+        } catch {
+          // A failed request can fall back. An absent model is not a failure.
         }
       }
-    } catch {
-      // The plan probe still works without the summary; the card falls back to
-      // its per-model rows instead.
+      return null;
     }
-
-    try {
-      for (const modelsUrl of FETCH_MODELS_URLS) {
-        const modelsResponse = await post(modelsUrl, {
-          headers: {
-            Authorization: "Bearer " + token.access_token,
-            "Content-Type": "application/json",
-            "User-Agent": QUOTA_SUMMARY_UA,
-            "x-activity-request-id": randomUUID(),
-          },
-          body: JSON.stringify({ project: account.projectId }),
-        });
-        if (!modelsResponse.ok) continue;
-        const catalogue = await modelsResponse.json().catch(() => null);
-        const models = catalogue?.models;
-        // The summary no longer publishes an Argon group (2026-11-24); the
-        // catalogue's gemini-4-argon-* bucket is then the only real reading.
-        if (!found.argon) {
-          const catalogueArgon = antigravityArgonEntry(models);
-          if (catalogueArgon) {
-            found.argon = catalogueArgon;
-            found.argonSource = "catalogue";
-          }
-        }
-        if (!found.neon) found.neon = antigravityNeonEntry(models);
-        if (!found.hydrogen) found.hydrogen = antigravityHydrogenEntry(models);
-        if (!found.carbon) found.carbon = antigravityCarbonEntry(models);
-        const anyCatalogue = found.neon || found.hydrogen || found.carbon;
-        if ((found.neon && found.hydrogen && found.carbon) || (models && anyCatalogue)) break;
+    const [summary, catalogue] = await Promise.all([
+      readDailyFirst(QUOTA_SUMMARY_URLS, d => d?.groups?.some(g => g?.buckets?.length)),
+      readDailyFirst(FETCH_MODELS_URLS, d => Object.keys(d?.models || {}).length > 0),
+    ]);
+    found.weekly = antigravityQuotaSummaryWeekly(summary);
+    found.fiveHour = antigravityQuotaSummaryFiveHour(summary);
+    found.picker = antigravityPickerRows(catalogue, summary);
+    found.argon = antigravityQuotaSummaryArgon(summary);
+    if (found.argon) found.argonSource = "summary";
+    if (!found.picker) {
+      const models = catalogue?.models;
+      found.neon = antigravityNeonEntry(models);
+      found.hydrogen = antigravityHydrogenEntry(models);
+      found.carbon = antigravityCarbonEntry(models);
+      if (!found.argon) {
+        found.argon = antigravityArgonEntry(models);
+        if (found.argon) found.argonSource = "catalogue";
       }
-    } catch {
-      // Neon/Hydrogen/Carbon are newer offerings; absent rows are honest, never an error.
     }
 
     const planResponse = await post(LOAD_CODE_ASSIST_URL, {
@@ -237,6 +204,33 @@ export async function probeGooglePlan() {
   } catch (error) {
     return fail(String(error?.message || error).slice(0, 160));
   }
+}
+
+// Use the live picker even when the older CLI no longer recognises any model.
+export function antigravityReport(plan, cli = null) {
+  const summary = [...plan.weekly, ...plan.fiveHour];
+  const hasWeekly = summary.some(e => e.window === "agy-gemini-weekly");
+  const thirdParty = summary.some(e => e.window.startsWith("agy-3p-"));
+  let entries = plan.picker ? [...plan.picker.entries] : [
+    ...renameAntigravityDisplayEntries(filterAntigravityDisplayEntries(cli?.entries)),
+    ...[plan.neon, plan.carbon, plan.hydrogen].filter(Boolean),
+  ];
+  if (thirdParty) entries = entries.filter(e => e.window !== "agy-claude");
+  if (plan.argon) {
+    entries = entries.filter(e => !/^agy-g4argon/.test(e.window));
+    entries.push(plan.argon);
+  }
+  const notes = [];
+  if (plan.picker?.capped) notes.push("Weekly limit reached. The Gemini 5h limit is inactive.");
+  else if (isConstantAntigravityReport(entries)) notes.push("Google AI Pro · live quota");
+  if (thirdParty && plan.picker?.thirdParty.length) notes.push(plan.picker.thirdParty.join(" & "));
+  entries.push(...summary);
+  if (!entries.some(e => e.renderType === "percent" && !/claude|3p/i.test(e.window))) return null;
+  return {
+    label: "google-antigravity", entries,
+    status: plan.picker && hasWeekly && thirdParty ? "ok" : "partial",
+    ...(notes.length ? { note: notes.join(" · ") } : {}),
+  };
 }
 
 // Card text for the placeholder state: what Google actually said, and where the

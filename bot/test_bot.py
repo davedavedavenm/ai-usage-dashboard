@@ -68,8 +68,21 @@ def test_compute_best_headroom_excludes_monthly_limited_opencode_go():
     providers, _ = board_render.unwrap_latest(SAMPLE_LATEST)
     picks = board_render.compute_best_headroom(providers)
     ids = [p["id"] for p in picks]
+    assert "anthropic" not in ids
     assert "openai" in ids
     assert "opencode-go" not in ids
+
+
+def test_idle_radeon_and_shared_resets_without_flash(tmp_path):
+    entries = [{"state": s} for s in ["idle", "busy", "full"]]
+    row = board_render._collapse_provider_rows("radeon-cloud", {"entries": entries}, 0)["rows"][0]
+    assert "1 open · 1 busy · 1 full" in row["text"]
+    entries = [dict(renderType="percent", percentRemaining=84, window=w, sharedGemini=True,
+                    resetAt="2026-12-13T12:00:00Z") for w in ["agy-g4neon", "agy-gemini-nano-banana-3"]]
+    providers = {"google-antigravity": {"status": "ok", "entries": entries}}
+    (tmp_path / "latest.json").write_text(json.dumps({"envelope": {"providers": providers}}))
+    app = bot.BotApp(tmp_path, "https://balances.example/", "tok", "123")
+    assert app.format_resets_text().count("Gemini 5h") == 1
 
 
 def test_argon_catalogue_window_is_shared_5h_not_durable():

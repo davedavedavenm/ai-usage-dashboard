@@ -13,7 +13,8 @@ import {
   antigravityNeonEntry,
   antigravityArgonEntry,
   antigravityCarbonEntry,
-  antigravityG4ArgonUnavailable,
+  antigravityPickerRows,
+  parseCodexUsage,
   antigravityQuotaSummaryArgon,
   antigravityQuotaSummaryWeekly,
   antigravityQuotaSummaryFiveHour,
@@ -106,7 +107,7 @@ test('parseAnthropicOAuthUsage parses live /api/oauth/usage payload and weekly b
     label: 'anthropic',
     entries: [
       { name: '5h', renderType: 'percent', percentRemaining: 100, resetAt: undefined, window: '5h' },
-      { name: 'Weekly', renderType: 'percent', percentRemaining: 0, resetAt: '2026-10-19T02:59:59.512Z', window: 'weekly' },
+      { name: 'Weekly', renderType: 'percent', percentRemaining: 0, resetAt: '2026-10-19T02:59:59.512Z', window: 'weekly', limited: true },
     ],
     note: 'weekly usage: Claude Code 97% · Cowork 3%',
   });
@@ -368,23 +369,57 @@ test('antigravity quota summary exposes the Claude/GPT 5h bucket, not the Gemini
   assert.deepEqual(antigravityQuotaSummaryFiveHour(null), []);
 });
 
-test('G4Argon fallback says Google did not report it, never claims the model is absent', () => {
-  const full = antigravityG4ArgonUnavailable({ ok: true, tier: 'free-tier', paidTier: 'g1-pro-tier' });
-  assert.deepEqual(full.entry, {
-    name: 'G4Argon',
-    renderType: 'value',
-    value: 'not reported by Google',
-    window: 'agy-g4argon',
-    degraded: true,
-  });
-  assert.match(full.note, /Neither Google's quota summary nor its model catalogue/);
-  assert.match(full.note, /free-tier/);
-  assert.match(full.note, /g1-pro-tier/);
-  assert.doesNotMatch(full.entry.value, /not offered|hidden/);
+test('Codex reports availability separately from plan windows and drops identity fields', () => {
+  const weekly = { used_percent: 0, limit_window_seconds: 604800, reset_at: 1797663350 };
+  const data = { plan_type: 'prolite', email: 'private', rate_limit: { primary_window: weekly },
+    model_usage: { 'gpt-6-astra': { available: true }, other: { available: false }, missing: {} } };
+  assert.deepEqual(parseCodexUsage(data).entries, [
+    { name: 'Weekly', window: 'weekly', renderType: 'percent', percentRemaining: 100, resetAt: new Date(1797663350000).toISOString() },
+    { name: 'Plan', renderType: 'value', value: 'prolite' },
+    { name: 'gpt-6-astra', renderType: 'value', value: 'Available' },
+    { name: 'other', renderType: 'value', value: 'Unavailable' },
+  ]);
+  data.rate_limit.secondary_window = { used_percent: 32, limit_window_seconds: 18000 };
+  assert.equal(parseCodexUsage(data).entries[1].percentRemaining, 68);
+  data.rate_limit.secondary_window.limit_window_seconds = 123;
+  assert.equal(parseCodexUsage(data), null);
+  assert.equal(parseCodexUsage(null), null);
+});
 
-  const unknown = antigravityG4ArgonUnavailable({ ok: false });
-  assert.equal(unknown.entry.value, 'not reported by Google');
-  assert.match(unknown.note, /Neither Google's quota summary nor its model catalogue/);
+test('picker filters internal Flash, separates image models and keeps weekly-capped models visible', () => {
+  const resetTime = '2026-12-12T22:11:23Z';
+  const model = displayName => ({ displayName, quotaInfo: { resetTime } });
+  const catalogue = {
+    agentModelSorts: [{ groups: [{ modelIds: ['gemini-4-neon-high', 'gemini-4-neon-low',
+      'gemini-4-carbon-medium', 'gemini-4-hydrogen-high', 'claude-opus-5-5-low', 'gemini-4-argon-disabled'] }] }],
+    imageGenerationModelIds: ['gemini-nano-banana-3', 'gemini-3.1-flash-image'],
+    models: {
+      'gemini-4-neon-high': model('Gemini 4 Neon (High)'), 'gemini-4-neon-low': model('Gemini 4 Neon (Low)'),
+      'gemini-4-carbon-medium': model('Gemini 4 Carbon (Medium)'), 'gemini-4-hydrogen-high': model('Gemini 4 Hydrogen (High)'),
+      'gemini-4-argon-disabled': model('Argon'), 'gemini-3-flash': model('Flash'),
+      'gemini-nano-banana-3': model('Nano Banana 3'), 'gemini-3.1-flash-image': model('Gemini 3.1 Flash Image'),
+      'claude-opus-5-5-low': model('Claude Opus 5.5 (Low)'),
+    },
+  };
+  const weekly = { bucketId: 'gemini-weekly', remainingFraction: 0, resetTime };
+  const short = { bucketId: 'gemini-5h', remainingFraction: 1, disabled: true };
+  const summary = { groups: [{ buckets: [weekly, short] }] };
+  const rows = antigravityPickerRows(catalogue, summary);
+  assert.deepEqual(rows.entries.map(e => e.window), ['agy-g4neon','agy-g4carbon','agy-g4hydrogen','agy-gemini-nano-banana-3','agy-g3image']);
+  assert.deepEqual(rows.thirdParty, ['Claude Opus 5.5']);
+  assert.ok(rows.entries.every(e => e.renderType === 'value' && e.value === 'Weekly cap'));
+  assert.equal(antigravityPickerRows(catalogue, null).entries[0].value, 'No percentage');
+  assert.equal(antigravityPickerRows({}, summary), null);
+  weekly.remainingFraction = 0.8;
+  short.disabled = false;
+  short.remainingFraction = 0;
+  assert.equal(antigravityPickerRows(catalogue, summary).entries.at(-1).percentRemaining, 0);
+  short.remainingFraction = 0.56;
+  catalogue.models['gemini-4-neon-low'].quotaInfo.remainingFraction = 0.56;
+  const active = antigravityPickerRows(catalogue, summary).entries;
+  assert.equal(active.length, 5);
+  assert.equal(active[0].percentRemaining, 56);
+  assert.equal(active[0].sharedGemini, true);
 });
 
 test('retainSkippedProviders preserves recent provider state when a collect skips a provider', () => {

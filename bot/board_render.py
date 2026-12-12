@@ -98,46 +98,40 @@ def format_countdown(reset_iso: str | None, now_ms: float) -> str:
     return f"{countdown} ({local})"
 
 
+def shared_gemini_window(pid: str, entry: dict[str, Any]) -> bool:
+    return pid == "google-antigravity" and (
+        entry.get("sharedGemini") is True or entry.get("window") in {
+            "agy-g3flash", "agy-g3pro", "agy-g3image", "agy-g4neon",
+            "agy-g4hydrogen", "agy-g4carbon", "agy-g4argon-5h", "agy-gemini-5h",
+        }
+    )
+
+
 def compute_best_headroom(providers: dict[str, Any]) -> list[dict[str, Any]]:
     picks: list[dict[str, Any]] = []
     for pid, r in providers.items():
         if not isinstance(r, dict) or r.get("status") != "ok":
             continue
-        entries = r.get("entries") or []
-        if any(e.get("limited") and (e.get("percentRemaining") or 0) <= 0 for e in entries):
+        entries = [
+            e for e in r.get("entries") or []
+            if e.get("renderType") == "percent" and isinstance(e.get("percentRemaining"), (int, float))
+            and not (pid == "google-antigravity" and str(e.get("window")).startswith(("agy-3p-", "agy-claude")))
+        ]
+        if not entries or any(e.get("limited") for e in entries):
             continue
-        best = None
-        for e in entries:
-            if e.get("renderType") != "percent":
-                continue
-            pct = e.get("percentRemaining")
-            if not isinstance(pct, (int, float)) or pct <= 0 or e.get("limited"):
-                continue
-            win = str(e.get("window") or "")
-            win_l = win.lower()
-            # Argon's catalogue window (agy-g4argon-5h) shares the Gemini 5h
-            # bucket; only the summary's weekly agy-g4argon is durable.
-            is_durable = (
-                "week" in win_l
-                or "month" in win_l
-                or "week" in str(e.get("name") or "").lower()
-                or "month" in str(e.get("name") or "").lower()
-                or win_l == "agy-g4argon"
-            )
-            score = (1 if is_durable and pct >= 30 else 0, float(pct))
-            if best is None or score > best[0]:
-                best = (score, e)
-        if best:
-            e = best[1]
-            picks.append(
-                {
-                    "id": pid,
-                    "label": PROVIDER_LABELS.get(pid, r.get("label") or pid),
-                    "window": e.get("name") or e.get("window") or "",
-                    "pct": int(round(e["percentRemaining"])),
-                    "resetAt": e.get("resetAt"),
-                }
-            )
+        # A fresh short window cannot be used past a weekly or monthly cap.
+        e = min(entries, key=lambda row: row["percentRemaining"])
+        if e["percentRemaining"] <= 0:
+            continue
+        picks.append(
+            {
+                "id": pid,
+                "label": PROVIDER_LABELS.get(pid, r.get("label") or pid),
+                "window": "Gemini 5h" if shared_gemini_window(pid, e) else (e.get("name") or e.get("window") or ""),
+                "pct": int(round(e["percentRemaining"])),
+                "resetAt": e.get("resetAt"),
+            }
+        )
     picks.sort(key=lambda item: item["pct"], reverse=True)
     return picks
 
@@ -154,18 +148,7 @@ def _collapse_provider_rows(pid: str, r: dict[str, Any], now_ms: float) -> dict[
         if rt == "percent" and isinstance(e.get("percentRemaining"), (int, float)):
             win = str(e.get("window") or "")
             name = str(e.get("name") or win)
-            # Every Antigravity row on the shared Gemini 5h bucket collapses
-            # into one bar. Argon joined that bucket on 2026-11-24 (window
-            # agy-g4argon-5h); only the old weekly agy-g4argon was separate.
-            if pid == "google-antigravity" and win in {
-                "agy-g3flash",
-                "agy-g3pro",
-                "agy-g3image",
-                "agy-g4neon",
-                "agy-g4hydrogen",
-                "agy-g4carbon",
-                "agy-g4argon-5h",
-            }:
+            if shared_gemini_window(pid, e):
                 if seen_5h_agy:
                     continue
                 seen_5h_agy = True
@@ -180,7 +163,7 @@ def _collapse_provider_rows(pid: str, r: dict[str, Any], now_ms: float) -> dict[
                 }
             )
     if not rows and pid == "radeon-cloud" and entries:
-        avail = sum(1 for e in entries if e.get("state") in {"available", "low"})
+        avail = sum(1 for e in entries if e.get("state") in {"idle", "available", "low"})
         busy = sum(1 for e in entries if e.get("state") == "busy")
         full = sum(1 for e in entries if e.get("state") == "full")
         rows.append(

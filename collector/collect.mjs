@@ -5,12 +5,12 @@ import { join, dirname } from "path";
 import { execFileSync } from "child_process";
 import { fileURLToPath } from "url";
 import { refreshClaudeTokenIfNeeded, CLAUDE_CREDENTIALS_PATH } from "./claude-token.mjs";
-import { refreshOpenAITokenIfNeeded } from "./chatgpt-token.mjs";
+import { refreshOpenAITokenIfNeeded, extractAccountId } from "./chatgpt-token.mjs";
 import { fetchQwenTokenPlan, resolveQwenApiKey } from "./qwen-token.mjs";
 import { ALI_APIS, aliCall, resolveAliSecToken, verifyAliCookie, writeSettingsAtomic } from "./ali-session.mjs";
 import { grabAliCookieFromBrowser } from "./cdp-cookies.mjs";
-import { ZAI_WINDOW_NAMES, zaiLimitWindow, zaiRemainingPercent, parseZaiSubscription, isConstantAntigravityReport, parseAnthropicOAuthUsage, isoFrom, filterAntigravityDisplayEntries, renameAntigravityDisplayEntries, antigravityG4ArgonUnavailable } from "./quota-parsers.mjs";
-import { probeGooglePlan, antigravityPlaceholderMessage } from "./google-plan.mjs";
+import { ZAI_WINDOW_NAMES, zaiLimitWindow, zaiRemainingPercent, parseZaiSubscription, parseCodexUsage, parseAnthropicOAuthUsage, isoFrom } from "./quota-parsers.mjs";
+import { probeGooglePlan, antigravityReport } from "./google-plan.mjs";
 import { resolveAndSyncOpenCodeGoKey } from "./opencode-go-key.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -125,13 +125,6 @@ async function getJson(url, headers, okStatus, timeoutMs) {
 
 function pctEntry(name, percentRemaining, resetAtIso, window) {
   return { name, renderType: "percent", percentRemaining: Math.round(percentRemaining), resetAt: resetAtIso, window };
-}
-
-// "A", "A & B", "A, B & C" — the card note's list of catalogue-sourced models.
-function joinLabels(labels) {
-  const list = (labels || []).filter(Boolean);
-  if (list.length <= 1) return list[0] || "";
-  return `${list.slice(0, -1).join(", ")} & ${list[list.length - 1]}`;
 }
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -404,14 +397,20 @@ function qwenEntriesFromUsage(usageObj) {
 // not as a placeholder, and name the single window in the note.
 const QWEN_MONTHLY_NOTE = "Monthly token plan · Alibaba reports one monthly window";
 
-function qwenWithUsage(entries) {
+function qwenWithUsage(entries, usage) {
   const monthly = entries.find(e => e.window === "monthly" && typeof e.percentRemaining === "number");
   if (!monthly) return { status: "ok", label: "Qwen", entries, note: "Token-plan usage via AccessKey gateway" };
   const used = Math.max(0, Math.min(100, 100 - monthly.percentRemaining));
+  const values = [{ name: "Used this month", renderType: "value", value: Math.round(used) + "%" }];
+  const spent = usage?.per1MonthUsedCredits;
+  const total = usage?.per1MonthTotalCredits;
+  if (Number.isFinite(spent) && spent >= 0 && Number.isFinite(total) && total > 0) {
+    values.push({ name: "Credits used", renderType: "value", value: spent.toLocaleString("en-GB") + " / " + total.toLocaleString("en-GB") });
+  }
   return {
     status: "ok",
     label: "Qwen",
-    entries: [...entries, { name: "Used this month", renderType: "value", value: Math.round(used) + "%" }],
+    entries: [...entries, ...values],
     note: entries.length === 1 ? QWEN_MONTHLY_NOTE : "Token-plan usage via AccessKey gateway",
   };
 }
@@ -444,7 +443,7 @@ async function fetchQwenCli() {
           const parsed = JSON.parse(out);
           if (parsed && !parsed.error) {
             const entries = qwenEntriesFromUsage(parsed);
-            if (entries.length) return qwenWithUsage(entries);
+            if (entries.length) return qwenWithUsage(entries, parsed);
           }
         } catch {}
       }
@@ -462,7 +461,7 @@ async function fetchQwenCli() {
     }
     const entries = qwenEntriesFromUsage(r.usage);
     if (!entries.length) { lastError = "usage response has no windows"; break; }
-    return qwenWithUsage(entries);
+    return qwenWithUsage(entries, r.usage);
   }
   return { status: "unavailable", error: "bailian gateway: " + lastError };
 }
@@ -497,6 +496,17 @@ async function fetchAnthropicDirect(auth) {
   const parsed = parseAnthropicOAuthUsage(result.body);
   if (!parsed) return { status: "unavailable" };
   return parsed;
+}
+
+// Same endpoint and account selection as the pinned CLI, which omits model_usage.
+async function fetchCodexUsage() {
+  const entry = readAuth().openai;
+  if (entry?.type !== "oauth" || !entry.access) return null;
+  const headers = { Authorization: "Bearer " + entry.access, "User-Agent": "OpenCode-Quota-Toast/1.0" };
+  const accountId = extractAccountId(entry.access) || entry.accountId;
+  if (accountId) headers["ChatGPT-Account-Id"] = accountId;
+  const result = await getJson("https://chatgpt.com/backend-api/wham/usage", headers);
+  return parseCodexUsage(result.body);
 }
 
 function runStatusCli(providerId) {
@@ -545,8 +555,7 @@ function parseStatus(text) {
 }
 
 // Per-model windows from the google-antigravity probe (opencode-quota
-// googleModels config): each model gets its own 5-hour allowance on the
-// Google AI plan. Map the CLI's display names to stable window ids so the
+// googleModels config) are a fallback. Map its names to stable ids so the
 // dashboard can sort and dedupe them.
 const AGY_MODEL_WINDOWS = {
   "G4Argon": "agy-g4argon", "G3Pro": "agy-g3pro", "G3Flash": "agy-g3flash", "Claude": "agy-claude",
@@ -678,7 +687,7 @@ function tightestEntry(providers) {
     for (const e of r.entries) {
       if (!e || e.renderType !== "percent" || typeof e.percentRemaining !== "number") continue;
       if (id === "google-antigravity") {
-        // Default Gemini allowance to G3Flash / non-Claude
+        // Third-party limits do not constrain Gemini.
         if (/claude|gpt|3p/i.test(`${e.name} ${e.window}`)) continue;
       }
       if (!best || e.percentRemaining < best.percentRemaining) best = e;
@@ -800,29 +809,16 @@ function bestHeadroomLines(providers, excludeId) {
   for (const [id, r] of Object.entries(providers || {})) {
     if (id === excludeId || !r || !Array.isArray(r.entries)) continue;
     if (r.status && r.status !== "ok") continue;
-    if (r.entries.some(e => e && e.limited === true && (e.percentRemaining ?? 0) <= 0)) continue;
-    let pick = null;
-    for (const e of r.entries) {
-      if (!e || e.renderType !== "percent" || typeof e.percentRemaining !== "number") continue;
-      if (e.limited === true || e.percentRemaining <= 0) continue;
-      const dur = windowDurationHours(e);
-      if (!pick) {
-        pick = { e, dur };
-      } else {
-        const pickDurable = pick.dur >= 24;
-        const curDurable = dur >= 24;
-        if (curDurable && !pickDurable && e.percentRemaining >= 30) pick = { e, dur };
-        else if (curDurable === pickDurable && e.percentRemaining > pick.e.percentRemaining) pick = { e, dur };
-      }
-    }
-    if (pick) {
-      candidates.push({
-        label: PROVIDER_LABELS[id] || r.label || id,
-        name: displayEntryName(id, pick.e),
-        pct: Math.round(pick.e.percentRemaining),
-        durable: pick.dur >= 24,
-      });
-    }
+    // All applicable windows must have headroom. A full session cannot
+    // override a spent weekly or monthly quota.
+    const pick = tightestEntry({ [id]: r })[0]?.entry;
+    if (!pick || pick.percentRemaining <= 0 || r.entries.some(e => e?.limited)) continue;
+    candidates.push({
+      label: PROVIDER_LABELS[id] || r.label || id,
+      name: displayEntryName(id, pick),
+      pct: Math.round(pick.percentRemaining),
+      durable: windowDurationHours(pick) >= 24,
+    });
   }
   candidates.sort((a, b) => (b.pct - a.pct) || (Number(b.durable) - Number(a.durable)));
   if (!candidates.length) return "";
@@ -1232,7 +1228,13 @@ async function runAlerts(providers, state, cfg, now = Date.now(), botState = {},
     }
     // Keep each window's receipts when another window becomes the tightest.
     // Fall back to the legacy last-window record during migration.
-    const prev = state.alertWindows?.[id]?.[windowId] || state.alerts[id];
+    // The old CLI labelled a weekly lockout as a 5h exhaustion with
+    // the exact weekly reset. Preserve those receipts across the correction.
+    const oldShort = state.alertWindows?.[id]?.["agy-gemini-5h"];
+    const sameCap = id === "google-antigravity" && windowId === "agy-gemini-weekly" &&
+      pct === 0 && entry.resetAt && oldShort?.winKey === "agy-gemini-5h|" + entry.resetAt;
+    const lastReceipt = state.alertWindows?.[id]?.[windowId] || state.alerts[id];
+    const prev = sameCap && lastReceipt?.winKey !== winKey ? { ...oldShort, winKey } : lastReceipt;
     let sent = {};
     if (prev && prev.winKey) {
       const pk = prev.winKey.split("|");
@@ -1395,6 +1397,19 @@ async function main() {
       // opencode-quota reads auth.json directly and never triggers a refresh;
       // renew the ChatGPT token ourselves before probing.
       await refreshOpenAITokenIfNeeded();
+      const directUsage = await fetchCodexUsage();
+      if (directUsage) {
+        providers[id] = directUsage;
+        continue;
+      }
+    }
+    const plan = id === "google-antigravity" ? await probeGooglePlan() : null;
+    if (plan) {
+      const report = antigravityReport(plan);
+      if (report && (plan.picker || plan.weekly.some(e => e.window === "agy-gemini-weekly"))) {
+        providers[id] = report;
+        continue;
+      }
     }
     const cli = runStatusCli(id);
     if (cli.error) {
@@ -1414,71 +1429,7 @@ async function main() {
         : "no usable entries in CLI output";
       continue;
     }
-    if (id === "google-antigravity") {
-      r.entries = renameAntigravityDisplayEntries(filterAntigravityDisplayEntries(r.entries));
-      const plan = await probeGooglePlan();
-      const summaryRows = [...(plan?.weekly || []), ...(plan?.fiveHour || [])];
-      // The quota summary is what the Antigravity app's View Usage panel shows.
-      // Its Claude/GPT group buckets replace the CLI's per-model Claude row:
-      // that row's quotaInfo is not a live allowance. It read a near-constant
-      // 49-50% with a weekly-looking reset while the summary and the app both
-      // showed 100% weekly / 100% 5h (history.jsonl 18-24 Nov; panel checked
-      // 2026-11-24). The per-model row stays only as a fallback for a run in
-      // which the summary did not answer.
-      let claudeFromSummary = false;
-      if (summaryRows.some(e => /^agy-3p-/.test(String(e?.window || "")))) {
-        const before = r.entries.length;
-        r.entries = r.entries.filter(e => e.window !== "agy-claude");
-        claudeFromSummary = r.entries.length !== before;
-      }
-      // Gemini 4 Neon, Hydrogen and Carbon are offerings the pinned CLI's
-      // catalogue UA cannot see. All share the Gemini 5h bucket, so publish
-      // their own quotaInfo entries beside the other Gemini rows.
-      const addedCatalogue = [];
-      for (const [entry, label] of [[plan?.neon, "Gemini Neon"], [plan?.hydrogen, "Gemini Hydrogen"], [plan?.carbon, "Gemini Carbon"]]) {
-        if (entry && !r.entries.some(e => e.window === entry.window)) {
-          r.entries.push(entry);
-          addedCatalogue.push(label);
-        }
-      }
-      if (addedCatalogue.length) {
-        r.note = [r.note, `${joinLabels(addedCatalogue)} from Google's model catalogue`].filter(Boolean).join(" · ");
-      }
-      if (!r.entries.some(e => /g4\s*argon/i.test(String(e.name || "")))) {
-        if (plan?.argon) {
-          r.entries.push(plan.argon);
-          const source = plan.argonSource === "catalogue" ? "model catalogue" : "quota summary";
-          r.note = [r.note, `G4Argon from Google's ${source}`].filter(Boolean).join(" · ");
-        } else {
-          const unavailable = antigravityG4ArgonUnavailable(plan);
-          r.entries.push(unavailable.entry);
-          r.note = [r.note, unavailable.note].filter(Boolean).join(" · ");
-        }
-      }
-      // Keep the constant-full annotation tied to the per-model + Argon shape
-      // it was written for; the durable weekly rows have their own resets and
-      // would otherwise hide the unmetered-account note.
-      const constantFull = isConstantAntigravityReport(r.entries);
-      // The summary's plan-level buckets: Gemini weekly, and the Claude/GPT
-      // weekly + 5h limits. Per-model rows only show the 5h Gemini bucket, so
-      // without these the durable allowance can read 100% while mostly used.
-      const addedSummary = [];
-      for (const entry of summaryRows) {
-        if (r.entries.some(e => e.window === entry.window)) continue;
-        r.entries.push(entry);
-        addedSummary.push(String(entry.window || ""));
-      }
-      if (claudeFromSummary) {
-        r.note = [r.note, "Claude/GPT limits from Google's quota summary"].filter(Boolean).join(" · ");
-      }
-      if (addedSummary.some(w => /weekly/.test(w))) {
-        r.note = [r.note, "weekly allowances from Google's quota summary"].filter(Boolean).join(" · ");
-      }
-      if (constantFull) {
-        r.note = [r.note, "Google AI Pro · live quota"].filter(Boolean).join(" · ");
-      }
-    }
-    providers[id] = r;
+    providers[id] = plan ? (antigravityReport(plan, r) || r) : r;
     if (id === "anthropic" && r.status === "error" && /429/.test(r.error)) {
       state.anthropic429Until = Date.now() + ANTHROPIC_429_COOLDOWN_MS;
       writeState(state);
