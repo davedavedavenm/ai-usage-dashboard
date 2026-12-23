@@ -91,6 +91,17 @@ function rotateHistory() {
   } catch {}
 }
 
+// Files that make the dashboard installable. A fixed list, so no request path
+// ever reaches the filesystem.
+const PWA_FILES = {
+  "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
+  "/sw.js": ["sw.js", "text/javascript; charset=utf-8"],
+  "/icons/icon-192.png": ["icons/icon-192.png", "image/png"],
+  "/icons/icon-512.png": ["icons/icon-512.png", "image/png"],
+  "/icons/icon-maskable-512.png": ["icons/icon-maskable-512.png", "image/png"],
+  "/icons/apple-touch-icon.png": ["icons/apple-touch-icon.png", "image/png"],
+};
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://localhost");
   const send = (code, body, type) => {
@@ -112,6 +123,15 @@ const server = http.createServer((req, res) => {
       return send(200, html, "text/html; charset=utf-8");
     } catch {
       return send(500, "index missing");
+    }
+  }
+
+  if ((req.method === "GET" || req.method === "HEAD") && Object.hasOwn(PWA_FILES, url.pathname)) {
+    const [file, type] = PWA_FILES[url.pathname];
+    try {
+      return send(200, fs.readFileSync(path.join(__dirname, "public", file)), type);
+    } catch {
+      return send(404, "not found", "text/plain; charset=utf-8");
     }
   }
 

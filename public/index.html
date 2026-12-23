@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Allowance — Homelab Console</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="/icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="theme-color" content="#0a0c10">
+<!-- use-credentials: the sign-in proxy redirects a manifest request that carries no session cookie. -->
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <style>
 :root {
   --bg: #0a0c10;
@@ -1589,6 +1593,9 @@ setInterval(tickClock, 1000);
 setInterval(tickCountdowns, 1000);
 refresh();
 setInterval(refresh, 60000);
+</script>
+<script>
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 </script>
 </body>
 </html>

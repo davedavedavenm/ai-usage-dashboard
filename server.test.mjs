@@ -113,3 +113,32 @@ test("server manages OpenCode Go API key settings, masking, trigger file, and un
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("dashboard is installable behind a sign-in proxy", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aiud-pwa-"));
+  const port = await freePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ["server.js"], {
+    env: { ...process.env, PORT: String(port), DATA_DIR: dir, INGEST_KEY: "test-ingest-key" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    await waitForHealth(baseUrl, child);
+    const html = await (await fetch(baseUrl)).text();
+    assert.match(html, /rel="manifest" href="\/manifest\.webmanifest" crossorigin="use-credentials"/);
+    const r = await fetch(`${baseUrl}/manifest.webmanifest`);
+    assert.equal(r.headers.get("content-type"), "application/manifest+json");
+    const manifest = await r.json();
+    assert.equal(manifest.display, "standalone");
+    for (const icon of manifest.icons) {
+      const i = await fetch(baseUrl + icon.src);
+      assert.equal(i.status, 200);
+      assert.equal(i.headers.get("content-type"), "image/png");
+    }
+    assert.equal((await fetch(`${baseUrl}/sw.js`)).status, 200);
+    assert.equal((await fetch(`${baseUrl}/icons/..%2f..%2fserver.js`)).status, 404);
+  } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
